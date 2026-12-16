@@ -1,5 +1,6 @@
 # yamllint disable rule:line-length
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+---
 #
 # Repo additions on top of the org config in SafetyCulture/coderabbit.
 # inheritance: true keeps every org setting and rule. Without it this file
