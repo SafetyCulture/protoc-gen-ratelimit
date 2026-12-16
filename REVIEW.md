@@ -1,0 +1,224 @@
+# Review Guidelines
+
+Review contract for `protoc-gen-ratelimit`, covering human reviews, AI review
+tools, and PR self-review. Aligned with
+[RFC131](https://safetyculture.atlassian.net/wiki/spaces/ENG/pages/5487952167)
+and
+[RFC66](https://safetyculture.atlassian.net/wiki/spaces/ENG/pages/2881716914).
+
+## Review Contract
+
+- AI-assisted and human-written code meet the same standards. Review the
+  change, not the author or tool that produced it.
+- The PR author is responsible for addressing and resolving all CodeRabbit and
+  Mitti AI Review comments before merge. Reply to incorrect findings instead of
+  silently resolving them.
+- Human approval from a code owner is required. AI review verdicts and checks
+  are advisory; do not merge on an AI verdict alone.
+- Treat AI findings as untrusted suggestions: verify against the codebase and
+  the invariants below before acting. Never paste secrets or credentials into
+  review comments or PR context.
+- High-risk paths (listed below) need explicit human SME scrutiny even when CI
+  and AI checks pass.
+
+## Repository Shape
+
+- Go protoc plugin (`protoc-gen-ratelimit`) that generates two files from
+  annotated protos: a Lua bucketer (`ratelimit_bucketer.lua`) and an
+  envoyproxy/ratelimit descriptor config (`config.yaml`).
+- Entry point: `cmd/protoc-gen-ratelimit/` (flags, `main.go`); plugin
+  orchestration in `plugin.go` (`Generate`, `ParseOptions`, `PluginOptions`).
+- Generators: `generate_lua_bucketer.go` (HTTP path to bucket matching from
+  `google.api.http` and `s12.protobuf.ratelimit.limit`) and
+  `generate_rate_limits_config.go` plus `limits.go` and `utils.go` (descriptor
+  tree, key formatting, specificity ordering).
+- Generated Lua template: `templates/bucketer.lua.tmpl` (embedded with
+  `go:embed`).
+- Proto contract: `s12/protobuf/ratelimit/annotations.proto` and its generated
+  `annotations.pb.go`; the `protoc-gen-doc` option transformers live in
+  `extensions/s12_protobuf_ratelimit/`.
+- Fixtures: `fixtures/tasks.proto`, descriptor set `fixtures/image.bin`,
+  generated messages `fixtures/tasks.pb.go`, and golden outputs in
+  `fixtures/_generated/`.
+- Consumers are other repos' protos. The plugin runs in their protoc builds,
+  and the generated Lua and config are loaded by envoyproxy/ratelimit at the
+  edge for every service that uses the plugin. A bug here has that blast
+  radius.
+
+## Invariants To Protect
+
+### Generated Lua and rate-limit config run at the edge
+
+- A logic bug in the generator changes production rate limiting for every
+  service that consumes the plugin. Treat any change to bucket selection,
+  path matching, descriptor nesting, key formatting, limit specificity or
+  order, or the Lua fallback as a behaviour change.
+- `GenerateLuaBucketer` maps each method to the service full name by default,
+  to `/<service>/<method>` when method `limits` are set, and to
+  `custom_bucket:<bucket>` when `bucket` is set. It also adds a `POST` default
+  path plus `google.api.http` rules, replacing `{param}` with `.+` for Lua
+  pattern matching. Preserve the method/path precedence and the `"other"`
+  fallback unless the change is intended and verified.
+- `limits.go` orders limits so the most specific key wins and `""` is last
+  (`Less`), and `Descriptors` builds the nested descriptor tree keyed by
+  cumulative `|`-separated keys. A comparator, delimiter, or nesting change
+  can silently change which limit applies to a request.
+- `formatKey` validates the number of `|`-delimited descriptors and appends
+  the bucket name. Validation must not silently accept malformed keys or
+  emit keys with the wrong tuple count.
+- Generated output must stay deterministic: limits are sorted before encoding
+  and `config.yaml` carries a DO NOT EDIT header.
+- `plugin.go` fixes the output file names (`ratelimit_bucketer.lua`,
+  `config.yaml`) and the config schema (`domain`, `descriptors`,
+  `default_limits`, `delimiter`). Consumers depend on these names and keys.
+
+### Proto options are a public contract (backward compatible only)
+
+- `s12/protobuf/ratelimit/annotations.proto` is compiled by consumer repos.
+  Do not renumber, remove, or change the type of existing extension numbers
+  (`limit = 50006`, `api_limit = 50007`), message field numbers, or enum
+  values. Add new fields or extensions instead; breaking changes need a new
+  version or package and a rollout plan across consumers.
+- `extensions/s12_protobuf_ratelimit/` registers protoc-gen-doc transformers
+  keyed by the option names `s12.protobuf.ratelimit.limit` and
+  `s12.protobuf.ratelimit.api_limit`. Keep names and payload types aligned
+  with the proto definition.
+- `limits` and `bucket` are mutually exclusive on a service or method, and the
+  generators return an error when both are set. Keep that validation and do
+  not change its meaning without a consumer migration plan.
+- `s12/protobuf/ratelimit/annotations.pb.go` and `fixtures/tasks.pb.go` are
+  generated by `buf generate`; change the `.proto` and regenerate, never edit
+  the `.pb.go` by hand.
+
+### Generated outputs and fixtures change together
+
+- Tests compare generator output byte-for-byte against the golden files in
+  `fixtures/_generated/` (`bucketer.lua`, `config.yaml`). A generator or
+  template change must update the fixture proto or descriptor set and the
+  golden output in the same PR, with the reason for the output diff visible
+  in the PR description.
+- After changing a `.proto`, rebuild the descriptor set with
+  `buf build -o fixtures/image.bin`; it is committed and read by the tests.
+- New behaviour needs tests; bug fixes need regression tests. Do not delete
+  or weaken tests without an explicit rationale in the PR.
+- Run `go test ./...` and `pre-commit run -a` (or the individual linters from
+  `.pre-commit-config.yaml`: `yamllint -s`, `golangci-lint`, generic hooks)
+  before opening the PR.
+
+### Code quality and security
+
+- Follow `.golangci.yml` and the org Go rules. Wrap errors with `%w`; never
+  ignore errors; do not use panic for normal errors.
+- Never commit secrets, credentials, or real customer data in code, tests,
+  fixtures, or PR context.
+- Package-level state (for example the `delimiter` variable set from config)
+  is shared across plugin invocations; call out changes that could leak state
+  between runs or tests.
+
+### Generated and vendored content
+
+- Do not flag style or naming nits on generated protobuf code (`*.pb.go`,
+  including `fixtures/tasks.pb.go` and
+  `s12/protobuf/ratelimit/annotations.pb.go`) or on the binary descriptor set
+  `fixtures/image.bin`. Instead verify they were regenerated from their
+  source and match it (`buf generate`, `buf build -o fixtures/image.bin`).
+- Do not flag generated golden fixtures (`fixtures/_generated/*`) in
+  isolation: check they match what the generator produces for the fixture
+  proto.
+
+## High-risk Paths
+
+These paths keep needing a human SME review. The list is intentionally narrow.
+
+- `generate_lua_bucketer.go` - controls bucket selection and Lua path
+  matching shipped to the edge for every consumer service.
+- `generate_rate_limits_config.go` - builds the envoyproxy/ratelimit
+  descriptor tree and limit precedence for every consumer service.
+- `limits.go` - limit specificity ordering and descriptor nesting. A
+  comparator or key-splitting change silently changes effective limits.
+- `utils.go` - `formatKey` delimiter validation and default method path
+  construction used by both generators.
+- `plugin.go` - plugin entry point, `--ratelimit_opt` config parsing, output
+  file names, and the config schema consumers depend on.
+- `templates/bucketer.lua.tmpl` - embedded template; its output is executable
+  Lua executed at the edge.
+- `extensions/**` and `s12/protobuf/ratelimit/annotations.proto` - public
+  proto option contract consumed by other repos; backward compatible only.
+- `.github/workflows/**` - CI and security scan; weakening them removes the
+  deterministic gate.
+- `.github/CODEOWNERS`, `REVIEW.md`, `.coderabbit.yaml`,
+  `.github/PULL_REQUEST_TEMPLATE.md`, `CLAUDE.md`, `AGENTS.md`, `.claude/**`,
+  `.mcp.json` - review rules, AI reviewer configuration, and agent
+  instructions; changes alter what is enforced and by whom.
+
+## What Not To Flag
+
+- Formatting, naming, or error-message wording already owned by `gofmt`,
+  `golangci-lint`, `yamllint`, or the pre-commit hooks.
+- Generated protobuf code (`*.pb.go`), the binary descriptor set
+  (`fixtures/image.bin`), and dependency lockfile bumps.
+- Broad refactors or ideas outside the PR's scope; prefer a follow-up ticket.
+- Legacy untouched code unless the diff makes it unsafe.
+- Generated files unless the generator input or regenerated output is wrong.
+
+Prefer actionable findings with `file:line`, a concrete failure mode, and a
+suggested fix. Mark critical issues (wrong rate limiting at the edge, broken
+consumer compatibility, weakened CI) clearly from non-blocking suggestions.
+
+## PR Expectations
+
+- Keep PRs small and scoped. Split large changes into incremental PRs.
+- Use the Jira key in branch, commit, and PR title (`[JIRA-1234] Description`)
+  and follow `.github/PULL_REQUEST_TEMPLATE.md`.
+- Include summary, problem description, approach/pros/cons/shortcomings,
+  testing evidence (commands and results), deployment sequence, and
+  breaking-change confirmation. State whether high-risk paths were touched.
+- Mark ready for review only after self-review, AI review, and the build pass.
+  The author merges their own PR after approval; squash is required.
+
+## AI Self-Review Workflow
+
+Before opening or updating a PR, coding agents and authors self-review the
+diff against this file:
+
+1. Read `REVIEW.md` and check the diff against the invariants and high-risk
+   paths above.
+2. Run the checks that apply: `go test ./...`; if generator code, templates,
+   or fixtures changed, confirm the golden fixtures in `fixtures/_generated/`
+   were regenerated and match; run `pre-commit run -a` or the individual
+   linters (`yamllint -s`, `golangci-lint`, `gofmt`).
+3. Run a local AI review: CodeRabbit CLI/plugin (`/coderabbit:review`) or the
+   editor extension when available, or request `@coderabbitai review` on the
+   draft PR. Fix findings before asking for human review.
+4. Fill in the PR template, including the AI self-review and comment
+   resolution checklist items, and record the commands and results.
+
+## AI Review Workflow
+
+- **CodeRabbit** auto-reviews non-draft PRs using the org config plus this
+  `REVIEW.md` and `.coderabbit.yaml`. It does not review drafts: trigger
+  `@coderabbitai review` on a draft when needed, check effective config with
+  `@coderabbitai configuration`, and use `@coderabbitai resume` if reviews
+  pause after two pushes. Reply to incorrect findings and resolve threads.
+- **Mitti AI Review** runs on the first push and posts a risk verdict. After
+  new commits, trigger `@mitti-ai-review review` if needed. Treat the verdict
+  as advisory; do not use it to skip human review or self-merge.
+- Bot summary comments are issue comments, not review threads. The PR
+  checklist and reviewer must confirm they were addressed; review threads
+  must be resolved before merge.
+- Reply to every bot comment and resolve threads rather than fixing silently.
+  Agents and authors follow the PR review workflow skill when one is
+  available (`bsa-address-pr-review` in the factory environment).
+
+## Human Review Expectations
+
+- Aim to give a first review within 24 hours. Opinions and nitpicks are
+  non-blocking.
+- Focus on design and established patterns, edge cases, race conditions,
+  over-engineering, test coverage, and complexity. Pass to an SME if you are
+  not qualified to review.
+- Verify that AI review comments were addressed or explicitly rebutted; do not
+  approve a PR that bypasses required checks.
+- Review the full context around changed code, especially generated output,
+  path matching, and limit precedence. Do not slack on security because
+  automated checks passed.
