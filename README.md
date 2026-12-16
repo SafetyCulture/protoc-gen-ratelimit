@@ -20,6 +20,7 @@ This installs the `protoc-gen-ratelimit` binary into `$(go env GOPATH)/bin` (or 
 The plugin is invoked by passing the `--ratelimit_out` and `--ratelimit_opt` options to `protoc`:
 
 ```bash
+mkdir -p out
 protoc \
   --proto_path=. \
   --ratelimit_out=out \
@@ -43,7 +44,7 @@ Rate limits can be applied at the service or method level:
 
 - `s12.protobuf.ratelimit.api_limit` on a service applies limits to all methods in that service unless overridden by a method-level limit.
 - `s12.protobuf.ratelimit.limit` on a method sets limits for that method.
-- Both options accept either a `limits` map or a `bucket` string, but not both together.
+- `limits` can be set on either option. `bucket` applies only to method-level options; a service-level `bucket` is accepted by the proto definition but currently has no effect. Do not set both `limits` and `bucket` on the same option.
 
 For a service or method with `limits`, the rate limit bucket used by the generated Lua module is:
 
@@ -140,9 +141,9 @@ default_limits:
 - `default_limits` (optional): list of default limits applied on top of those declared in proto annotations. Each entry has a `key` and a `value` containing `unit` and `requests_per_unit`, or `unlimited: true`.
 - `delimiter` (optional): separator used in limit keys. Defaults to `|`.
 
-The format for `key` in both the configuration file and proto annotations is a delimiter-separated string of values corresponding to the `descriptors` list, in order. Missing trailing values are filled with empty strings; for annotations, the bucket name is appended automatically.
+The format for `key` in both the configuration file and proto annotations is a delimiter-separated string of values corresponding to the `descriptors` list, in order. Each segment maps to the descriptor at the same position; empty segments are emitted without a `value`, which in envoyproxy/ratelimit matches any value for that descriptor. For annotations, the bucket name is appended automatically, so annotation keys must leave the final (bucket) field empty or omit it. If the final field is populated, the bucket name is appended to that value and the limit will not match the bucket returned by Lua.
 
-For example, with descriptors `api_class`, `user_id`, and `bucket`, the key `public_api||custom_bucket:TaskComments` maps to `api_class=public_api,user_id:"",bucket:"custom_bucket:TaskComments"`.
+For example, with descriptors `api_class`, `user_id`, and `bucket`, the key `public_api||custom_bucket:TaskComments` maps to `api_class=public_api`, `user_id` with no value (matching any user ID), and `bucket=custom_bucket:TaskComments`.
 
 ### Example configuration
 
