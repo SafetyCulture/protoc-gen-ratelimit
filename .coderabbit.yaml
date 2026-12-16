@@ -1,0 +1,86 @@
+# yamllint disable rule:line-length
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+#
+# Repo additions on top of the org config in SafetyCulture/coderabbit.
+# inheritance: true keeps every org setting and rule. Without it this file
+# would replace the org config. Arrays merge by `path`, so a new glob here
+# adds a rule and never removes an org one.
+inheritance: true
+
+reviews:
+  path_instructions:
+    - path: "generate_lua_bucketer.go"
+      instructions: |-
+        High-risk generator logic: its output is a Lua bucketer executed at the
+        edge by envoyproxy/ratelimit for every service that uses the plugin.
+        Check method/path precedence, `{param}` to `.+` pattern conversion,
+        exact vs Lua pattern matching, bucket naming (`/<service>/<method>`,
+        `custom_bucket:<name>`, service full name) and the `other` fallback.
+        Flag any change to generated output that is not reflected in
+        fixtures/_generated/bucketer.lua and the tests. See REVIEW.md.
+    - path: "generate_rate_limits_config.go"
+      instructions: |-
+        High-risk generator logic: it produces the envoyproxy/ratelimit
+        descriptor config for every consumer service. Check key formatting,
+        descriptor nesting, limit precedence, deterministic ordering, the
+        mutually exclusive `limits`/`bucket` validation, and that the golden
+        fixture fixtures/_generated/config.yaml is updated with the generator
+        change. See REVIEW.md.
+    - path: "limits.go"
+      instructions: |-
+        High-risk limit ordering and descriptor tree. Verify the most specific
+        key still wins and `""` remains last; a comparator or delimiter change
+        alters effective rate limits for every consumer. See REVIEW.md.
+    - path: "utils.go"
+      instructions: |-
+        High-risk key validation (`formatKey`) and default method path
+        construction shared by both generators. Flag any change that could
+        accept malformed keys or change emitted keys. See REVIEW.md.
+    - path: "plugin.go"
+      instructions: |-
+        Plugin entry point: `--ratelimit_opt` config parsing, output file names
+        (ratelimit_bucketer.lua, config.yaml) and the config schema consumers
+        depend on. Flag schema, default or output-name changes as breaking for
+        consumers. See REVIEW.md.
+    - path: "templates/**"
+      instructions: |-
+        Embedded Lua template (templates/bucketer.lua.tmpl). Its rendered output
+        is executable Lua at the edge. Check Lua pattern matching, quoting and
+        that fixtures/_generated/bucketer.lua is regenerated. See REVIEW.md.
+    - path: "extensions/**"
+      instructions: |-
+        Public proto option contract consumed by other repos. Verify
+        transformer option names and payload types match
+        s12/protobuf/ratelimit/annotations.proto and changes are backward
+        compatible (no renumbering or removal). See REVIEW.md.
+    - path: "s12/protobuf/ratelimit/**"
+      instructions: |-
+        Public proto option contract and generated Go package consumed by
+        other repos. Backward compatible changes only: do not renumber or
+        remove extension numbers (50006, 50007), fields or enum values without
+        a consumer migration plan. Do not comment on generated
+        annotations.pb.go except to ask that it was regenerated with
+        `buf generate`. See REVIEW.md.
+    - path: "fixtures/**"
+      instructions: |-
+        Test fixtures and golden files for the generators. Golden outputs in
+        fixtures/_generated/ are compared byte-for-byte by tests; flag a
+        generator change that does not update them, but do not review
+        fixtures/image.bin line by line or comment on style in generated
+        fixtures/tasks.pb.go. See REVIEW.md.
+    - path: ".github/workflows/**"
+      instructions: |-
+        CI and security scan definitions. Flag anything that removes or
+        weakens `go test ./...`, pre-commit linting or the TruffleHog scan, or
+        broadens workflow permissions or triggers. See REVIEW.md.
+    - path: "{REVIEW.md,.coderabbit.yaml,.github/CODEOWNERS,.github/PULL_REQUEST_TEMPLATE.md,CLAUDE.md,AGENTS.md,.claude/**,.mcp.json}"
+      instructions: |-
+        Review-control files: changes alter the review rules, AI reviewer
+        configuration or agent instructions. Summarise what policy or workflow
+        changes and check consistency with REVIEW.md.
+
+knowledge_base:
+  code_guidelines:
+    filePatterns:
+      - REVIEW.md
+      - AGENTS.md

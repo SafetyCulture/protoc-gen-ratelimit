@@ -1,3 +1,11 @@
 # https://help.github.com/articles/about-codeowners/
 
 * @SafetyCulture/business-systems
+
+# Review-control files: changes to the review rules, AI reviewer configuration
+# or agent instructions need a human code-owner approval.
+REVIEW.md @SafetyCulture/business-systems
+.coderabbit.yaml @SafetyCulture/business-systems
+.github/PULL_REQUEST_TEMPLATE.md @SafetyCulture/business-systems
+AGENTS.md @SafetyCulture/business-systems
+CLAUDE.md @SafetyCulture/business-systems
